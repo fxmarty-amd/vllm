@@ -3,6 +3,7 @@
 
 from typing import Any
 
+import regex as re
 from mistral_common.tokens.tokenizers.base import SpecialTokenPolicy
 
 from vllm.config import VllmConfig
@@ -31,6 +32,44 @@ from .params import ChatParams
 logger = init_logger(__name__)
 
 
+_VALID_TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _has_invalid_name(tool_call: Any) -> bool:
+    function = tool_call.get("function") if isinstance(tool_call, dict) else None
+    name = function.get("name") if isinstance(function, dict) else None
+    return isinstance(name, str) and not _VALID_TOOL_NAME.fullmatch(name)
+
+
+def _replace_invalid_tool_call_names(
+    messages: list[ChatCompletionMessageParam],
+) -> list[ChatCompletionMessageParam]:
+    """Replace invalid historical names without mutating the input messages."""
+    replaced: list[ChatCompletionMessageParam] = []
+    for message in messages:
+        tool_calls = message.get("tool_calls") if isinstance(message, dict) else None
+        if not isinstance(tool_calls, list) or not any(
+            _has_invalid_name(call) for call in tool_calls
+        ):
+            replaced.append(message)
+            continue
+        replaced.append(
+            {
+                **message,
+                "tool_calls": [
+                    {
+                        **call,
+                        "function": {**call["function"], "name": "invalid_tool_call"},
+                    }
+                    if _has_invalid_name(call)
+                    else call
+                    for call in tool_calls
+                ],
+            }
+        )
+    return replaced
+
+
 def safe_apply_chat_template(
     tokenizer: MistralTokenizer,
     messages: list[ChatCompletionMessageParam],
@@ -39,7 +78,9 @@ def safe_apply_chat_template(
     from mistral_common.exceptions import MistralCommonException
 
     try:
-        return tokenizer.apply_chat_template(messages, **kwargs)
+        return tokenizer.apply_chat_template(
+            _replace_invalid_tool_call_names(messages), **kwargs
+        )
     # mistral-common uses assert statements to stop processing of input
     # if input does not comply with the expected format.
     # We convert those assertion errors to ValueErrors so they can be
