@@ -225,6 +225,8 @@ class StreamingParserEngine:
         # A quote-guarded terminal held until the next character is known.
         self._pending_guard: tuple[str, str, int] | None = None
         self._last_char = ""
+        # Quote character that opened the span we are in, if any.
+        self._open_quote = ""
         self._reset_args_state()
         self._reset_json_collection_state()
 
@@ -418,13 +420,24 @@ class StreamingParserEngine:
                 return frozenset()
         return markers
 
+    def _track_quotes(self, text: str) -> None:
+        """Remember whether the last quote character seen opened a span that
+        is still open. A quote inside a span of another kind is text, so
+        `don't` inside a double-quoted span does not toggle the state."""
+        for char in text:
+            if self._open_quote:
+                if char == self._open_quote:
+                    self._open_quote = ""
+            elif char in _QUOTE_CHARS:
+                self._open_quote = char
+
     def _resolve_pending(self, next_char: str | None) -> list[SemanticEvent]:
-        """Decide a held quote-guarded terminal: quoted on both sides means
+        """Decide a held quote-guarded terminal: closing the open quote means
         plain text, anything else (or end of stream) applies the transition."""
         assert self._pending_guard is not None
         terminal, value, token_count = self._pending_guard
         self._pending_guard = None
-        if next_char is not None and next_char in _QUOTE_CHARS:
+        if next_char is not None and next_char == self._open_quote:
             return self._emit_for_state(value, token_count)
         return self._on_terminal_unguarded(terminal, value, token_count)
 
@@ -435,7 +448,11 @@ class StreamingParserEngine:
         if (
             terminal in self.config.quote_guarded_terminals
             and self.state in self._PLAIN_STATES
-            and self._last_char in _QUOTE_CHARS
+            # Only a quote that opened a span starts a mention: a closing
+            # quote (a code span or a quoted word the thought ends with) is
+            # followed by a real delimiter, as in `Use `sorted`</think>`.
+            and self._open_quote
+            and self._last_char == self._open_quote
         ):
             self._pending_guard = (terminal, value, token_count)
             return events
@@ -523,6 +540,7 @@ class StreamingParserEngine:
         events.extend(self._emit_for_state_unguarded(text, token_count))
         if text and self.state in self._PLAIN_STATES:
             self._last_char = text[-1]
+            self._track_quotes(text)
         return events
 
     def _emit_for_state_unguarded(

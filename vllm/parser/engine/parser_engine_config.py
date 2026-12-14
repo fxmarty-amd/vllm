@@ -120,9 +120,11 @@ class ParserEngineConfig:
     arg_value_extender: Callable[[str], ArgValueExtender | None] | None = None
 
     # Terminals that are emitted as plain text, with no transition, when they
-    # sit between quote characters (' " `) in reasoning or content, e.g.
-    # `</think>`. Models quote mentions of their own markers, and the marker is
-    # the same token as the real delimiter. Costs one character of lookahead.
+    # sit inside a quoted span opened by a quote character (' " `) in
+    # reasoning or content, e.g. `</think>`. Models quote mentions of their own
+    # markers, and the marker is the same token as the real delimiter. A
+    # delimiter that follows a *closing* quote is not held, so an answer that
+    # starts with a quote is not swallowed. Costs one character of lookahead.
     quote_guarded_terminals: frozenset[str] = field(default_factory=frozenset)
 
     # Special tokens exempt from auto-drop but not state-machine terminals.

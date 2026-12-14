@@ -353,6 +353,22 @@ class TestThinkTagAbsorption:
             )
             for quote in ("`", "'", '"')
         ),
+        # A real </think> directly after a *closed* code span. The quote before
+        # it closes the span, so it is a delimiter and the answer (here a code
+        # block) must not be swallowed by the reasoning.
+        (
+            True,
+            ["Use `sorted`", "</think>", "```python\nprint(sorted(x))\n```"],
+            "Use `sorted`",
+            "```python\nprint(sorted(x))\n```",
+        ),
+        # Same with a closing double quote before the real delimiter.
+        (
+            True,
+            ['The word is "done"', "</think>", '"Quoted answer." End.'],
+            'The word is "done"',
+            '"Quoted answer." End.',
+        ),
         # A quote only before the token does not make it a mention.
         (
             True,
@@ -379,6 +395,8 @@ class TestThinkTagAbsorption:
         "backticks",
         "single_quotes",
         "double_quotes",
+        "closed_code_span",
+        "closed_quote",
         "quote_before_only",
         "unquoted",
         "think_start",
