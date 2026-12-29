@@ -13,6 +13,7 @@ on the current GPU.
 """
 
 import enum
+import re
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
@@ -1375,6 +1376,26 @@ def _build_moe_layer(quantization_config, prefix: str):
 _BACKEND_REJECTS = "does not support the deployment configuration"
 _EMULATION_REJECTS = "not yet supported on MXFP4 EMULATION"
 
+# The current platform or package set cannot run the requested backend: a
+# device- or package-gated kernel, or an AITER MXFP4 backend that only has a
+# BF16 variant on this part. The row is skipped rather than failed there.
+_ENVIRONMENT_GAP = re.compile(
+    r"does not support the deployment configuration since (?:"
+    r"kernel (?:does not support current device|requires amd-quark package)"
+    r"|.* cannot honour the requested activation=.*?: it runs unquantized activations"
+    r")"
+)
+
+
+def _build_moe_layer_or_skip(quantization_config, prefix: str):
+    try:
+        return _build_moe_layer(quantization_config, prefix)
+    except ValueError as exc:
+        if _ENVIRONMENT_GAP.search(str(exc)):
+            pytest.skip(f"backend cannot run on this platform: {exc}")
+        raise
+
+
 # (source, requested activation, --moe-backend, expected error, error match).
 # `--moe-backend` applies to the untouched layer too, so a BF16 model quantized
 # online only uses backends the unquantized oracle knows (`triton`, `aiter`).
@@ -1577,13 +1598,17 @@ def test_moe_activation_override_reaches_the_kernel(
     with torch.device(current_platform.device_type):
         with set_current_vllm_config(reference_config := vllm_config(None)):
             reference = build_quantization_config(reference_config)
-            without_override = _describe(_build_moe_layer(reference, UNTOUCHED_LAYER))
+            without_override = _describe(
+                _build_moe_layer_or_skip(reference, UNTOUCHED_LAYER)
+            )
 
         with set_current_vllm_config(config := vllm_config(args)):
             quantization_config = build_quantization_config(config)
             # Built first so that its failure is not mistaken for the rejection of
             # an overridden layer.
-            untouched_layer = _build_moe_layer(quantization_config, UNTOUCHED_LAYER)
+            untouched_layer = _build_moe_layer_or_skip(
+                quantization_config, UNTOUCHED_LAYER
+            )
             assert _describe(untouched_layer) == without_override
 
             for prefix in OVERRIDDEN_LAYERS:
@@ -1591,7 +1616,7 @@ def test_moe_activation_override_reaches_the_kernel(
                     with pytest.raises(error, match=match):
                         _build_moe_layer(quantization_config, prefix)
                     continue
-                layer = _build_moe_layer(quantization_config, prefix)
+                layer = _build_moe_layer_or_skip(quantization_config, prefix)
                 quant_method = layer.routed_experts.quant_method
                 # e.g. `--moe-backend aiter` selects `AITER_MXFP4_MXFP8`.
                 assert moe_backend.upper() in (_backend(quant_method) or ""), prefix
