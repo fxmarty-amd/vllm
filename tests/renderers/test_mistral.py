@@ -206,7 +206,10 @@ def test_apply_mistral_chat_template_thinking_chunk():
     ids=["invalid", "valid"],
 )
 def test_render_messages_replaces_invalid_tool_call_names(
-    tool_name: str, expected_name: str, use_async: bool
+    tool_name: str,
+    expected_name: str,
+    use_async: bool,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     model = "mistralai/Magistral-Small-2509"
     tokenizer = MistralTokenizer.from_pretrained(model)
@@ -245,3 +248,50 @@ def test_render_messages_replaces_invalid_tool_call_names(
         token_ids, special_token_policy=SpecialTokenPolicy.KEEP
     )
     assert f"[TOOL_CALLS]{expected_name}[ARGS]" in rendered
+    if expected_name == "invalid_tool_call":
+        assert "Replaced 1 invalid tool name(s)" in caplog.text
+    else:
+        assert "Replaced" not in caplog.text
+
+
+def test_render_messages_replaces_invalid_tool_message_name() -> None:
+    model = "mistralai/Magistral-Small-2509"
+    tokenizer = MistralTokenizer.from_pretrained(model)
+    renderer = MistralRenderer(
+        VllmConfig(
+            model_config=ModelConfig(
+                model, tokenizer_mode="mistral", skip_tokenizer_init=True
+            )
+        ),
+        tokenizer=tokenizer,
+    )
+    messages = [
+        {"role": "user", "content": "List /app."},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "exec_command", "arguments": "{}"},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "c1",
+            "name": 'exec_command":',
+            "content": "unsupported call",
+        },
+    ]
+
+    _, prompt = renderer.render_messages(messages, ChatParams())
+
+    token_ids = prompt.get("prompt_token_ids")
+    assert isinstance(token_ids, list)
+    rendered = tokenizer.mistral.decode(
+        token_ids, special_token_policy=SpecialTokenPolicy.KEEP
+    )
+    assert "[TOOL_RESULTS]unsupported call[/TOOL_RESULTS]" in rendered
+    assert messages[-1]["name"] == 'exec_command":'

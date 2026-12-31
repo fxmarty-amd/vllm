@@ -52,45 +52,65 @@ def safe_apply_chat_template(
 
 
 _VALID_TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_INVALID_TOOL_CALL_NAME = "invalid_tool_call"
+
+
+def _is_invalid_tool_name(name: Any) -> bool:
+    return isinstance(name, str) and not _VALID_TOOL_NAME.fullmatch(name)
 
 
 def _has_invalid_name(tool_call: Any) -> bool:
     function = tool_call.get("function") if isinstance(tool_call, dict) else None
     name = function.get("name") if isinstance(function, dict) else None
-    return isinstance(name, str) and not _VALID_TOOL_NAME.fullmatch(name)
+    return _is_invalid_tool_name(name)
 
 
 def _replace_invalid_tool_call_names(
     messages: list[ChatCompletionMessageParam],
 ) -> list[ChatCompletionMessageParam]:
-    """Replace the tool call names that mistral-common rejects by `invalid_tool_call`.
+    """Replace the tool names that mistral-common rejects by `invalid_tool_call`.
 
+    Both assistant tool call names and tool result message names are sanitized.
     Messages without an invalid name are returned unchanged.
     """
     replaced: list[ChatCompletionMessageParam] = []
+    invalid_count = 0
     for message in messages:
         if not isinstance(message, dict):
             replaced.append(message)
             continue
+        updated_message = message
         tool_calls = message.get("tool_calls")
-        if not isinstance(tool_calls, list) or not any(
-            _has_invalid_name(call) for call in tool_calls
+        if isinstance(tool_calls, list):
+            replaced_calls = []
+            for call in tool_calls:
+                if _has_invalid_name(call):
+                    invalid_count += 1
+                    replaced_calls.append(
+                        {
+                            **call,
+                            "function": {
+                                **call["function"],
+                                "name": _INVALID_TOOL_CALL_NAME,
+                            },
+                        }
+                    )
+                else:
+                    replaced_calls.append(call)
+            if replaced_calls != tool_calls:
+                updated_message = {**updated_message, "tool_calls": replaced_calls}
+        if message.get("role") == "tool" and _is_invalid_tool_name(
+            message.get("name")
         ):
-            replaced.append(message)
-            continue
-        replaced.append(
-            {
-                **message,
-                "tool_calls": [
-                    {
-                        **call,
-                        "function": {**call["function"], "name": "invalid_tool_call"},
-                    }
-                    if _has_invalid_name(call)
-                    else call
-                    for call in tool_calls
-                ],
-            }
+            invalid_count += 1
+            updated_message = {**updated_message, "name": _INVALID_TOOL_CALL_NAME}
+        replaced.append(updated_message)
+    if invalid_count:
+        logger.warning(
+            "Replaced %d invalid tool name(s) in the conversation history with %r "
+            "so the request can continue.",
+            invalid_count,
+            _INVALID_TOOL_CALL_NAME,
         )
     return replaced
 
