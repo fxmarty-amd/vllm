@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Numerical correctness and TP/EP parity for online quantization."""
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
@@ -637,7 +637,7 @@ def _emulate_rank(
     expert_parallel: bool = False,
     moe_backend: MoEBackend = "auto",
     device: str | None = None,
-) -> Iterator[None]:
+) -> Generator[None]:
     """Expose one logical rank without real process groups."""
     if device is None:
         torch.accelerator.set_device_index(0)
@@ -665,7 +665,7 @@ def _emulate_rank(
 @contextmanager
 def _emulate_max_reductions(
     expected_group: object, expected_maxima: Iterable[tuple[torch.Tensor, torch.Tensor]]
-) -> Iterator[None]:
+) -> Generator[None]:
     """Check each local contribution, then return the full-weight maximum."""
     pending = iter(expected_maxima)
 
