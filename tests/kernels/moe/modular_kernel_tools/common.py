@@ -904,6 +904,7 @@ def _maybe_convert_weights_for_experts(
                 w2_weight=w2,
                 w13_weight_scale=w1_scale,
                 w2_weight_scale=w2_scale,
+                activation=config.activation,
             )
         )
         return WeightTensors(w1=w1, w2=w2, w1_scale=w1_scale, w2_scale=w2_scale)

@@ -327,6 +327,7 @@ def _make_aiter_mxfp4_moe_case(
     )
 
     from tests.kernels.moe.utils import make_dummy_moe_config
+    from vllm.model_executor.layers.fused_moe.activation import MoEActivation
     from vllm.model_executor.layers.fused_moe.oracle.mxfp4 import (
         Mxfp4MoeBackend,
         convert_gpt_oss_weight_to_mxfp4_moe_kernel_format,
@@ -376,6 +377,7 @@ def _make_aiter_mxfp4_moe_case(
         w2_weight=w2_q.clone(),
         w13_weight_scale=_interleave_gate_up_rows(w1_scale),
         w2_weight_scale=w2_scale.clone(),
+        activation=MoEActivation.SWIGLUOAI,
     )
 
     moe_config = make_dummy_moe_config(

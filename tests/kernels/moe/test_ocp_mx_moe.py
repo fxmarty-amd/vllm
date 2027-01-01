@@ -2233,6 +2233,125 @@ def test_aiter_mxfp4_bf16_silu_preserves_native_tp_shard():
     assert rounded_shape == (7168, 384)
 
 
+@pytest.mark.skipif(not ROCM_AVAILABLE, reason="ROCm-specific test")
+@pytest.mark.parametrize(
+    "activation_name,has_bias,hidden_in,inter_in,expected_hidden,expected_inter",
+    [
+        ("SWIGLUOAI", False, 256, 256, 512, 256),
+        ("SWIGLUOAI_UNINTERLEAVE", False, 768, 256, 1024, 256),
+        ("SWIGLUOAI", True, 768, 256, 768, 256),
+        ("SILU", False, 384, 384, 512, 384),
+    ],
+)
+def test_aiter_mxfp4_bf16_roundup_forwards_activation_and_bias(
+    activation_name: str,
+    has_bias: bool,
+    hidden_in: int,
+    inter_in: int,
+    expected_hidden: int,
+    expected_inter: int,
+):
+    """Mxfp4MoEMethod.maybe_roundup_sizes forwards activation and has_bias.
+
+    The 512 hidden-size padding only applies to bias-free SwiGLU; the 256
+    hidden alignment also covers SiLU/SiTU.
+    """
+    from vllm.model_executor.layers.fused_moe import FusedMoEConfig
+    from vllm.model_executor.layers.fused_moe.activation import MoEActivation
+    from vllm.model_executor.layers.fused_moe.config import (
+        FusedMoEParallelConfig,
+        RoutingMethodType,
+    )
+    from vllm.model_executor.layers.fused_moe.oracle.mxfp4 import Mxfp4MoeBackend
+    from vllm.model_executor.layers.quantization.mxfp4 import Mxfp4MoEMethod
+
+    moe_config = FusedMoEConfig(
+        num_experts=8,
+        experts_per_token=4,
+        hidden_dim=hidden_in,
+        intermediate_size=inter_in,
+        num_local_experts=8,
+        num_logical_experts=8,
+        activation=MoEActivation[activation_name],
+        has_bias=has_bias,
+        moe_parallel_config=FusedMoEParallelConfig.make_no_parallel(),
+        routing_method=RoutingMethodType.Renormalize,
+        in_dtype=torch.bfloat16,
+        device="cpu",
+    )
+    method = object.__new__(Mxfp4MoEMethod)
+    method.moe = moe_config
+    method.mxfp4_backend = Mxfp4MoeBackend.AITER_MXFP4_BF16
+
+    assert method.maybe_roundup_sizes(
+        hidden_size=hidden_in,
+        intermediate_size_per_partition=inter_in,
+        act_dtype=torch.bfloat16,
+        moe_parallel_config=FusedMoEParallelConfig.make_no_parallel(),
+    ) == (expected_hidden, expected_inter)
+
+
+@pytest.mark.skipif(not ROCM_GFX950, reason="Requires GFX950")
+@pytest.mark.skipif(not ROCM_AITER_AVAILABLE, reason="Requires AITER")
+def test_gpt_oss_aiter_mxfp4_bf16_bias_free_swiglu_matches_standard_layout():
+    """Both converter entry points must pick the separated gate/up shuffle.
+
+    rocm_aiter_moe selects GateMode.SEPARATED for bias-free SwiGLU-OAI, so
+    the GPT-OSS converter must produce the same layout as the standard
+    converter from the corresponding checkpoint row order.
+    """
+    import types
+
+    from vllm.model_executor.layers.fused_moe.activation import MoEActivation
+    from vllm.model_executor.layers.fused_moe.oracle.mxfp4 import (
+        Mxfp4MoeBackend,
+        _interleave_gate_up_rows,
+        convert_gpt_oss_weight_to_mxfp4_moe_kernel_format,
+        convert_weight_to_mxfp4_moe_kernel_format,
+    )
+
+    num_experts, intermediate_size, hidden_size = 2, 64, 512
+    torch.manual_seed(0)
+    w13 = torch.randint(
+        0, 255, (num_experts, 2 * intermediate_size, hidden_size // 2),
+        dtype=torch.uint8, device="cuda",
+    )
+    w2 = torch.randint(
+        0, 255, (num_experts, hidden_size, intermediate_size // 2),
+        dtype=torch.uint8, device="cuda",
+    )
+    w13_scale = torch.randint(
+        0, 255, (num_experts, 2 * intermediate_size, hidden_size // 32),
+        dtype=torch.uint8, device="cuda",
+    )
+    w2_scale = torch.randint(
+        0, 255, (num_experts, hidden_size, intermediate_size // 32),
+        dtype=torch.uint8, device="cuda",
+    )
+    layer = types.SimpleNamespace(activation=MoEActivation.SWIGLUOAI)
+
+    gpt_oss = convert_gpt_oss_weight_to_mxfp4_moe_kernel_format(
+        mxfp4_backend=Mxfp4MoeBackend.AITER_MXFP4_BF16,
+        layer=layer,
+        w13_weight=_interleave_gate_up_rows(w13.clone()),
+        w2_weight=w2.clone(),
+        w13_weight_scale=_interleave_gate_up_rows(w13_scale.clone()),
+        w2_weight_scale=w2_scale.clone(),
+        activation=MoEActivation.SWIGLUOAI,
+    )
+    standard = convert_weight_to_mxfp4_moe_kernel_format(
+        mxfp4_backend=Mxfp4MoeBackend.AITER_MXFP4_BF16,
+        layer=layer,
+        w13_weight=w13.clone(),
+        w2_weight=w2.clone(),
+        w13_weight_scale=w13_scale.clone(),
+        w2_weight_scale=w2_scale.clone(),
+        activation=MoEActivation.SWIGLUOAI,
+    )
+    for got, expected in zip(gpt_oss[:4], standard[:4], strict=True):
+        torch.testing.assert_close(got, expected)
+
+
 # Emulation needs each per-partition dim rounded up to OCP_MX_BLOCK_SIZE (32);
 # a non-block-aligned shard (e.g. GPT-OSS 2880 // 4 = 720) otherwise truncates
 # the scale buffer and fails weight loading.

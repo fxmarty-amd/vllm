@@ -959,6 +959,7 @@ def convert_gpt_oss_weight_to_mxfp4_moe_kernel_format(
     w13_input_scale: torch.Tensor | None = None,
     w2_input_scale: torch.Tensor | None = None,
     _cache_permute_indices: dict[torch.Size, torch.Tensor] | None = None,
+    activation: MoEActivation | None = None,
 ) -> tuple[
     torch.Tensor,
     torch.Tensor,
@@ -1339,12 +1340,28 @@ def convert_gpt_oss_weight_to_mxfp4_moe_kernel_format(
         )
 
     elif mxfp4_backend == Mxfp4MoeBackend.AITER_MXFP4_BF16:
-        from vllm._aiter_ops import rocm_aiter_ops
+        from aiter.ops.shuffle import shuffle_scale as _shuf_s
+        from aiter.ops.shuffle import shuffle_weight as _shuf_w
 
         if w13_bias is not None:
             w13_bias = w13_bias.data.to(torch.float32)
         if w2_bias is not None:
             w2_bias = w2_bias.data.to(torch.float32)
+
+        effective_activation = (
+            activation if activation is not None else getattr(layer, "activation", None)
+        )
+        # TODO: remove once https://github.com/ROCm/aiter/pull/6022 is merged and
+        # AITER is bumped. Bias-free SwiGLU uses AITER's separated gate/up path.
+        is_bias_free_swiglu = (
+            w13_bias is None
+            and effective_activation
+            in (
+                MoEActivation.SWIGLUOAI,
+                MoEActivation.SWIGLUOAI_UNINTERLEAVE,
+            )
+        )
+        guinterleave = not is_bias_free_swiglu
 
         e, n, k = w13_weight.shape
 
@@ -1368,17 +1385,23 @@ def convert_gpt_oss_weight_to_mxfp4_moe_kernel_format(
         w2_weight.data = w2_weight.data.view(torch.float4_e2m1fn_x2)
 
         # Shuffle weights and scales for AITER CK kernel layout
-        w13_weight.data = rocm_aiter_ops.shuffle_weight_a16w4(w13_weight, 16, True)
-        shuffled_w13_scale = rocm_aiter_ops.shuffle_scale_a16w4(
+        w13_weight.data = _shuf_w(
+            w13_weight, is_guinterleave=guinterleave, gate_up=True
+        )
+        shuffled_w13_scale = _shuf_s(
             w13_weight_scale.view(-1, w13_weight_scale.shape[-1]),
             num_experts,
+            guinterleave,
             True,
         )
 
-        w2_weight.data = rocm_aiter_ops.shuffle_weight_a16w4(w2_weight, 16, False)
-        shuffled_w2_scale = rocm_aiter_ops.shuffle_scale_a16w4(
+        w2_weight.data = _shuf_w(
+            w2_weight, is_guinterleave=guinterleave, gate_up=False
+        )
+        shuffled_w2_scale = _shuf_s(
             w2_weight_scale.view(-1, w2_weight_scale.shape[-1]),
             num_experts,
+            guinterleave,
             False,
         )
 
